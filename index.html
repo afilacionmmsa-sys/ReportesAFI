@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MMSA - Informe de Afilación V22</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0"></script>
+    <style>
+        @keyframes pulse-red { 0% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.7); } 70% { box-shadow: 0 0 0 10px rgba(220, 38, 38, 0); } 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); } }
+        .alarma-critica { animation: pulse-red 2s infinite; border: 1.5px solid #ef4444 !important; background: rgba(220, 38, 38, 0.2) !important; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 10px; }
+        .mes-btn-activo { background: #2563eb !important; border-color: #60a5fa !important; color: white !important; }
+    </style>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getFirestore, collection, writeBatch, doc, getDocs } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyDLbENizTXJywNwXKuWHERiWsucTKs_9eU",
+            authDomain: "afilacion-522b6.firebaseapp.com",
+            projectId: "afilacion-522b6",
+            storageBucket: "afilacion-522b6.firebasestorage.app",
+            messagingSenderId: "859407365630",
+            appId: "1:859407365630:web:f600b5884449e308403caf"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        
+        const limites = { "5": 2, "4": 7, "2": 4, "47": 60, "48": 60, "46": 1, "36": 6, "32": 22, "33": 14, "34": 22, "35": 22 };
+        const mult = { "2": 4, "3": 4, "4": 16, "5": 5, "9": 2, "32": 2, "33": 2, "36": 7, "41": 2, "46": 2, "47": 6 };
+        const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+        const mesesNombres = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"];
+
+        let todosLosDatos = [];
+        let miGrafico = null;
+
+        // Función para procesar fechas de Excel (pueden venir como números o strings)
+        const procesarFecha = (val) => {
+            if (!val) return "S/F";
+            if (typeof val === 'number') {
+                const date = new Date(Math.round((val - 25569) * 86400 * 1000));
+                return `${date.getDate().toString().padStart(2, '0')}/${(date.getMonth() + 1).toString().padStart(2, '0')}/${date.getFullYear()}`;
+            }
+            return String(val).replace(/-/g, '/');
+        };
+
+        window.cargarExcel = async () => {
+            const input = document.getElementById('excelFile');
+            if (!input.files[0]) return;
+            const r = new FileReader();
+            document.getElementById('status').innerText = "Procesando...";
+
+            r.onload = async (e) => {
+                try {
+                    const wb = XLSX.read(new Uint8Array(e.target.result), {type: 'array'});
+                    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+                    const batch = writeBatch(db);
+                    
+                    rows.forEach((row, i) => {
+                        let t="", o="", m="", op="", ip="", im="", f="";
+                        Object.keys(row).forEach(k => {
+                            const kn = norm(k);
+                            if (kn.includes("fecha")) f = procesarFecha(row[k]);
+                            if (kn.includes("tipo") && kn.includes("herramienta")) t = norm(row[k]);
+                            if (kn.includes("operacion")) o = norm(row[k]);
+                            if (kn.includes("maquina") && !kn.includes("insumo")) m = String(row[k]).replace(/[^0-9]/g, "");
+                            if (kn.includes("operario")) op = String(row[k]);
+                            if (kn.includes("insumo") && kn.includes("piedra")) ip = String(row[k]);
+                            if (kn.includes("insumo") && kn.includes("maquina")) im = String(row[k]);
+                        });
+
+                        if (f !== "S/F") {
+                            const partes = f.split("/");
+                            const mesAnio = partes.length >= 3 ? `${partes[1]}-${partes[2]}` : "S/F";
+                            const id = btoa(`${f}-${m}-${i}-${t}`).substring(0,25);
+                            batch.set(doc(collection(db, "registros"), id), { f, t, o, m, op, ip, im, mesAnio });
+                        }
+                    });
+
+                    await batch.commit();
+                    alert("¡Sincronización Exitosa!");
+                    location.reload();
+                } catch (err) {
+                    alert("Error al procesar: " + err.message);
+                }
+            };
+            r.readAsArrayBuffer(input.files[0]);
+        };
+
+        async function obtenerDatos() {
+            try {
+                const snap = await getDocs(collection(db, "registros"));
+                todosLosDatos = snap.docs.map(doc => doc.data());
+                
+                const mesesSet = new Set();
+                todosLosDatos.forEach(d => { if(d.mesAnio && d.mesAnio !== "S/F") mesesSet.add(d.mesAnio); });
+                const mesesOrdenados = Array.from(mesesSet).sort((a,b) => {
+                    const [m1, y1] = a.split("-"); const [m2, y2] = b.split("-");
+                    return new Date(y2, m1-1) - new Date(y1, m2-1);
+                });
+
+                renderizarBotonesMeses(mesesOrdenados);
+                if(mesesOrdenados.length > 0) window.filtrarPorMes(mesesOrdenados[0]);
+                else document.getElementById('mesTitulo').innerText = "Sin datos cargados";
+            } catch (e) {
+                console.error(e);
+            }
+        }
+
+        function renderizarBotonesMeses(meses) {
+            const contenedor = document.getElementById('historialMeses');
+            contenedor.innerHTML = meses.map(m => {
+                const [mes, anio] = m.split("-");
+                const nombre = mesesNombres[parseInt(mes)-1] || "MES";
+                return `<button onclick="window.filtrarPorMes('${m}')" id="btn-${m}" class="px-4 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-[10px] font-bold hover:bg-slate-700 transition-all uppercase tracking-wider">${nombre} ${anio}</button>`;
+            }).join('');
+        }
+
+        window.filtrarPorMes = (mesAnio) => {
+            document.querySelectorAll('#historialMeses button').forEach(b => b.classList.remove('mes-btn-activo'));
+            const btn = document.getElementById(`btn-${mesAnio}`);
+            if(btn) btn.classList.add('mes-btn-activo');
+            
+            const [mNum, aNum] = mesAnio.split("-");
+            document.getElementById('mesTitulo').innerText = `${mesesNombres[parseInt(mNum)-1]} ${aNum}`;
+
+            const datosFiltrados = todosLosDatos.filter(d => d.mesAnio === mesAnio);
+            procesarYMostrar(datosFiltrados);
+        };
+
+        function procesarYMostrar(datos) {
+            let counts = { circ: 0, sier: 0, multi: 0, chip: 0, cep: 0 };
+            let bXMaq = {}, iPied = {}, iMaq = {}, bXOp = {};
+
+            datos.forEach(d => {
+                if(d.o.includes("baja")) {
+                    bXMaq[d.m] = (bXMaq[d.m] || 0) + 1;
+                    if(d.op) bXOp[d.op] = (bXOp[d.op] || 0) + 1;
+                }
+                if(d.o.includes("afil")) {
+                    const c = mult[d.m] || 1;
+                    if(d.t.includes("circular")) counts.circ += c;
+                    else if(d.t.includes("sierra") || d.t.includes("hoja")) counts.sier += c;
+                    else if(d.t.includes("multicorte")) counts.multi += c;
+                    else if(d.t.includes("chipera") || d.t.includes("cuchilla")) counts.chip += c;
+                    else if(d.t.includes("cepillo")) counts.cep += c;
+                }
+                if(d.ip && d.ip !== "undefined" && d.ip !== "") iPied[d.ip] = (iPied[d.ip] || 0) + 1;
+                if(d.im && d.im !== "undefined" && d.im !== "") iMaq[d.im] = (iMaq[d.im] || 0) + 1;
+            });
+
+            const opMasBajas = Object.entries(bXOp).sort((a,b)=>b[1]-a[1])[0];
+            document.getElementById('alertaOperario').innerText = opMasBajas ? `OP. INCIDENCIA: ${opMasBajas[0]}` : "SIN BAJAS";
+
+            const renderLista = (id, data) => {
+                document.getElementById(id).innerHTML = Object.entries(data).map(([k, v]) => `
+                    <div class="flex justify-between border-b border-white/5 py-1 text-[11px]">
+                        <span class="text-slate-400 uppercase truncate pr-2">${k}</span>
+                        <span class="text-blue-400 font-bold">${v} u.</span>
+                    </div>`).join('');
+            };
+            renderLista('listaPiedras', iPied);
+            renderLista('listaMaquinas', iMaq);
+
+            document.getElementById('countCirc').innerText = counts.circ;
+            document.getElementById('countSier').innerText = counts.sier;
+            document.getElementById('countMulti').innerText = counts.multi;
+            document.getElementById('countChip').innerText = counts.chip;
+            document.getElementById('countCep').innerText = counts.cep;
+
+            const contenedorAlarmas = document.getElementById('contenedorAlarmas');
+            contenedorAlarmas.innerHTML = '';
+            Object.keys(limites).sort((a,b)=>a-b).forEach(maq => {
+                const act = bXMaq[maq] || 0; const lim = limites[maq]; const porc = (act / lim) * 100;
+                let col = "emerald"; let alm = "";
+                if(porc >= 100) { col = "red"; alm = "alarma-critica"; }
+                else if(porc >= 70) { col = "yellow"; }
+                contenedorAlarmas.innerHTML += `
+                    <div class="p-3 rounded-xl border border-${col}-500/20 bg-slate-900/40 ${alm} flex flex-col justify-center">
+                        <div class="flex justify-between text-[10px] font-black text-slate-200 mb-1"><span>M-${maq}</span><span>${act}/${lim}</span></div>
+                        <div class="w-full bg-black/40 h-2 rounded-full overflow-hidden"><div class="bg-${col}-500 h-full" style="width:${Math.min(porc,100)}%"></div></div>
+                    </div>`;
+            });
+
+            if(miGrafico) miGrafico.destroy();
+            miGrafico = new Chart(document.getElementById('chartTotal').getContext('2d'), {
+                type: 'bar',
+                data: { labels: ['Circ', 'Sier', 'Multi', 'Chip', 'Cep'], datasets: [{ data: [counts.circ, counts.sier, counts.multi, counts.chip, counts.cep], backgroundColor: '#3b82f6', barThickness: 18 }] },
+                options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { datalabels: { color: '#fff', font: {size: 11, weight: 'bold'} }, legend: { display: false } }, scales: { x: { display: false }, y: { ticks: { color: '#94a3b8', font: {size: 10} } } } }
+            });
+        }
+
+        window.limpiarBase = async () => { if(confirm("¿Vaciar base de datos?")) { const s = await getDocs(collection(db, "registros")); const b = writeBatch(db); s.forEach(d => b.delete(d.ref)); await b.commit(); location.reload(); } };
+        window.onload = obtenerDatos;
+    </script>
+</head>
+<body class="bg-[#020617] text-white font-sans p-4 overflow-x-hidden">
+    <div class="max-w-6xl mx-auto">
+        <!-- HEADER -->
+        <div class="flex justify-between items-center mb-2 bg-slate-900 p-4 rounded-2xl border border-white/5 no-print">
+            <div class="flex items-center gap-3">
+                <a href="MenuMMSA.html" class="text-xl p-1.5 bg-slate-800 rounded-lg hover:bg-slate-700 transition-all">🏠</a>
+                <div>
+                    <h1 class="text-lg font-black text-blue-400 uppercase italic leading-none">Informe de Afilación</h1>
+                    <p class="text-[10px] text-slate-500 font-bold uppercase">Resumen General - <span id="mesTitulo" class="text-blue-300 tracking-widest">---</span></p>
+                </div>
+            </div>
+            <div class="flex gap-3 items-center bg-black/40 p-2 rounded-xl">
+                <input type="file" id="excelFile" class="text-[10px] w-28 text-slate-500">
+                <button onclick="cargarExcel()" class="bg-blue-600 px-4 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest">Sincronizar</button>
+                <button onclick="window.print()" class="bg-slate-700 p-1.5 rounded-lg hover:bg-slate-600">🖨️</button>
+                <button onclick="limpiarBase()" class="text-red-500 p-1.5 text-lg">🗑️</button>
+            </div>
+        </div>
+        <p id="status" class="text-center text-[10px] text-blue-400 font-bold mb-2"></p>
+
+        <!-- BARRA DE HISTORIAL -->
+        <div id="historialMeses" class="flex gap-2 mb-4 overflow-x-auto pb-2 no-print"></div>
+
+        <!-- INDICADORES -->
+        <div class="grid grid-cols-5 gap-3 mb-4 text-center text-white">
+            <div class="bg-slate-900 p-3 rounded-2xl border-b-2 border-blue-500 shadow-lg"><p class="text-[9px] text-slate-500 font-bold uppercase">Circ</p><p id="countCirc" class="text-3xl font-black">0</p></div>
+            <div class="bg-slate-900 p-3 rounded-2xl border-b-2 border-orange-500 shadow-lg"><p class="text-[9px] text-slate-500 font-bold uppercase">Sier</p><p id="countSier" class="text-3xl font-black text-orange-400">0</p></div>
+            <div class="bg-slate-900 p-3 rounded-2xl border-b-2 border-emerald-500 shadow-lg"><p class="text-[9px] text-slate-500 font-bold uppercase">Multi</p><p id="countMulti" class="text-3xl font-black text-emerald-400">0</p></div>
+            <div class="bg-slate-900 p-3 rounded-2xl border-b-2 border-yellow-500 shadow-lg"><p class="text-[9px] text-slate-500 font-bold uppercase">Chip</p><p id="countChip" class="text-3xl font-black text-yellow-400">0</p></div>
+            <div class="bg-slate-900 p-3 rounded-2xl border-b-2 border-red-500 shadow-lg"><p class="text-[9px] text-slate-500 font-bold uppercase">Cep</p><p id="countCep" class="text-3xl font-black text-red-500">0</p></div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 mb-4">
+            <div class="lg:col-span-4 bg-slate-900/80 p-4 rounded-3xl border border-white/5 h-[320px] shadow-xl">
+                <h3 class="text-[10px] font-bold text-blue-400 uppercase mb-4 text-center italic tracking-widest border-b border-white/5 pb-2">Afilados del Mes</h3>
+                <canvas id="chartTotal"></canvas>
+            </div>
+            <div class="lg:col-span-8 bg-slate-900/80 p-4 rounded-3xl border border-white/5 h-[320px] shadow-xl">
+                <div class="flex justify-between items-center mb-3 px-2 border-b border-white/5 pb-2 text-white">
+                    <h3 class="text-[10px] font-bold text-red-400 uppercase italic tracking-widest">Indicadores de Calidad</h3>
+                    <span id="alertaOperario" class="text-[9px] font-bold bg-red-600 text-white px-3 py-0.5 rounded-full border border-red-400 italic"></span>
+                </div>
+                <div id="contenedorAlarmas" class="grid grid-cols-3 xl:grid-cols-4 gap-2 overflow-y-auto h-[240px] pr-1"></div>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="bg-slate-900/80 p-4 rounded-2xl border border-white/5">
+                <h3 class="text-[10px] font-bold text-blue-300 uppercase mb-2 flex items-center gap-2 italic">💎 Insumo Piedras</h3>
+                <div id="listaPiedras" class="overflow-y-auto h-28 pr-1"></div>
+            </div>
+            <div class="bg-slate-900/80 p-4 rounded-2xl border border-white/5">
+                <h3 class="text-[10px] font-bold text-emerald-300 uppercase mb-2 flex items-center gap-2 italic">⚙️ Insumo Máquinas</h3>
+                <div id="listaMaquinas" class="overflow-y-auto h-28 pr-1"></div>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
